@@ -17,7 +17,10 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -39,9 +42,24 @@ public class CommentService {
 
         assertMember(issue.getProject().getId(), authorId);
 
+        Comment rootParent = null;
+        User replyToUser = null;
+        if (request.getParentId() != null) {
+            Comment target = commentRepository.findById(request.getParentId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Comment", request.getParentId()));
+            if (!target.getIssue().getId().equals(issueId)) {
+                throw new IllegalArgumentException("Không thể trả lời bình luận thuộc công việc khác");
+            }
+            // Ép tối đa 2 cấp: nếu target đã là reply (cấp 2), gắn vào cùng comment gốc (cấp 1)
+            rootParent = target.getParent() != null ? target.getParent() : target;
+            replyToUser = target.getAuthor();
+        }
+
         Comment comment = Comment.builder()
                 .issue(issue)
                 .author(author)
+                .parent(rootParent)
+                .replyToUser(replyToUser)
                 .content(request.getContent())
                 .build();
 
@@ -65,10 +83,29 @@ public class CommentService {
             assertMember(issue.getProject().getId(), currentUserId);
         }
 
-        return commentRepository.findByIssueIdOrderByCreatedAtAsc(issueId)
+        List<CommentDTO.Response> allResponses = commentRepository.findByIssueIdOrderByCreatedAtAsc(issueId)
                 .stream()
                 .map(this::toCommentResponse)
                 .toList();
+
+        Map<Long, CommentDTO.Response> rootMap = new LinkedHashMap<>();
+        List<CommentDTO.Response> replies = new ArrayList<>();
+        for (CommentDTO.Response res : allResponses) {
+            if (res.getParentId() == null) {
+                rootMap.put(res.getId(), res);
+            } else {
+                replies.add(res);
+            }
+        }
+        for (CommentDTO.Response reply : replies) {
+            CommentDTO.Response parent = rootMap.get(reply.getParentId());
+            if (parent != null) {
+                parent.getReplies().add(reply);
+            } else {
+                rootMap.put(reply.getId(), reply);
+            }
+        }
+        return new ArrayList<>(rootMap.values());
     }
 
     @Transactional
@@ -97,7 +134,16 @@ public class CommentService {
             throw new UnauthorizedActionException("Only the comment author, PM, or Admin can delete this comment");
         }
 
-        // Xóa ảnh đính kèm comment (cascade thủ công vì không có FK thật)
+        // Xóa ảnh đính kèm của các reply con (nếu là comment gốc) và chính comment đó
+        List<Comment> childReplies = commentRepository.findByParentIdOrderByCreatedAtAsc(commentId);
+        for (Comment reply : childReplies) {
+            imageStorageService.deleteAllByEntity(
+                    com.intern.taskmanagementsystem.enums.ImageEntityType.COMMENT, reply.getId());
+        }
+        if (!childReplies.isEmpty()) {
+            commentRepository.deleteAll(childReplies);
+        }
+
         imageStorageService.deleteAllByEntity(
                 com.intern.taskmanagementsystem.enums.ImageEntityType.COMMENT, commentId);
 
@@ -111,11 +157,23 @@ public class CommentService {
     @Transactional
     public void deleteAllByIssueId(Long issueId) {
         List<Comment> comments = commentRepository.findByIssueIdOrderByCreatedAtAsc(issueId);
+        List<Comment> replies = new ArrayList<>();
+        List<Comment> roots = new ArrayList<>();
         for (Comment comment : comments) {
             imageStorageService.deleteAllByEntity(
                     com.intern.taskmanagementsystem.enums.ImageEntityType.COMMENT, comment.getId());
+            if (comment.getParent() != null) {
+                replies.add(comment);
+            } else {
+                roots.add(comment);
+            }
         }
-        commentRepository.deleteAll(comments);
+        if (!replies.isEmpty()) {
+            commentRepository.deleteAll(replies);
+        }
+        if (!roots.isEmpty()) {
+            commentRepository.deleteAll(roots);
+        }
     }
 
     private boolean isAdmin(Long userId) {
@@ -147,6 +205,7 @@ public class CommentService {
         var images = imageStorageService.findAllByEntity(
                 com.intern.taskmanagementsystem.enums.ImageEntityType.COMMENT, comment.getId());
         res.setImages(imageStorageService.toImageResponseList(images));
+        res.setReplies(new ArrayList<>());
         return res;
     }
 }

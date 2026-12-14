@@ -1052,6 +1052,307 @@
                 .replace(/'/g, "&#039;");
         }
 
+        // State quản lý trả lời bình luận (tối đa 2 cấp)
+        const expandedCommentThreads = new Set();
+        const replyState = {}; // rootId -> { targetCommentId, targetAuthorName, files: [] }
+
+        function renderCommentCard(c, currentUser, currentUserId, isReply, rootId) {
+            const author = c.author || {};
+            const authorName = author.fullName || author.email || 'User';
+            const avatar = (authorName.charAt(0) || 'U').toUpperCase();
+            const date = new Date(c.createdAt).toLocaleString();
+            const isEdited = c.updatedAt && (new Date(c.updatedAt).getTime() - new Date(c.createdAt).getTime() > 1000);
+            const editedText = isEdited ? ` <span class="text-[11px] text-text-subtle/80 italic font-normal" title="${new Date(c.updatedAt).toLocaleString()}">(Đã chỉnh sửa ${new Date(c.updatedAt).toLocaleString()})</span>` : '';
+
+            const isAuthor = (currentUserId && author.id && currentUserId === author.id) ||
+                             (currentUser.email && author.email && currentUser.email === author.email);
+            const canDelete = isAuthor || isUserPmOrAdmin;
+            const canEdit = isAuthor;
+            const replyCount = (!isReply && Array.isArray(c.replies)) ? c.replies.length : 0;
+
+            let actionsHtml = '';
+            if (!isGuestMode || canEdit || canDelete) {
+                actionsHtml = `
+                    <div class="flex items-center gap-1 opacity-80 group-hover:opacity-100 transition-opacity">
+                        ${!isGuestMode ? `
+                            <button type="button" onclick="openReplyBox(${rootId}, ${c.id}, '${escapeHtml(authorName).replace(/'/g, "\\'")}')" class="px-1.5 py-0.5 text-[11px] font-medium text-text-subtle hover:text-primary rounded hover:bg-surface-container-high transition-colors cursor-pointer inline-flex items-center gap-0.5" title="Trả lời bình luận">
+                                <span class="material-symbols-outlined text-[14px]">reply</span>
+                                <span>Trả lời</span>
+                            </button>
+                        ` : ''}
+                        ${canEdit ? `
+                            <button onclick="startEditComment(${c.id})" class="p-1 text-text-subtle hover:text-primary rounded hover:bg-surface-container-high transition-colors cursor-pointer" title="Sửa bình luận">
+                                <span class="material-symbols-outlined text-[16px]">edit</span>
+                            </button>
+                        ` : ''}
+                        ${canDelete ? `
+                            <button onclick="deleteComment(${c.id}, ${replyCount})" class="p-1 text-text-subtle hover:text-danger rounded hover:bg-danger/10 transition-colors cursor-pointer" title="Xóa bình luận">
+                                <span class="material-symbols-outlined text-[16px]">delete</span>
+                            </button>
+                        ` : ''}
+                    </div>
+                `;
+            }
+
+            const avatarSize = isReply ? 'w-7 h-7 text-[11px]' : 'w-8 h-8 text-xs';
+            const authorAvatarHtml = author.avatarUrl
+                ? `<img src="${author.avatarUrl}" class="${avatarSize} rounded-full object-cover flex-shrink-0" alt="${escapeHtml(authorName)}" />`
+                : `<div class="${avatarSize} rounded-full bg-surface-container-high flex-shrink-0 flex items-center justify-center text-text-subtle font-bold">${avatar}</div>`;
+
+            const replyToBadgeHtml = (isReply && c.replyToUser)
+                ? `<span class="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary bg-primary/10 px-1.5 py-0.5 rounded mr-1.5 align-baseline">@${escapeHtml(c.replyToUser.fullName || c.replyToUser.email || 'User')}</span>`
+                : '';
+
+            // Ảnh ở chế độ xem bình luận là thuần túy CHỈ ĐỌC (phóng to khi click)
+            const commentImagesHtml = (c.images && c.images.length > 0)
+                ? `<div class="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-3">
+                     ${c.images.map(img => `
+                        <div class="relative group/img rounded-lg overflow-hidden border border-border bg-surface-container-low aspect-video">
+                            <img src="${img.url}" class="w-full h-full object-cover cursor-pointer hover:scale-105 transition-transform" onclick="openLightbox('${img.url}', '${escapeHtml(img.fileName)}')" alt="${escapeHtml(img.fileName)}" />
+                        </div>
+                     `).join('')}
+                   </div>`
+                : '';
+
+            const cardBg = isReply
+                ? 'bg-surface-container-low/70 p-3 rounded-lg border border-border/80'
+                : 'bg-surface-container-lowest p-3.5 rounded-lg border border-border';
+
+            return `
+                <div class="flex gap-2.5 group" id="comment-item-${c.id}">
+                    ${authorAvatarHtml}
+                    <div class="flex-1 min-w-0 ${cardBg}">
+                        <div class="flex items-center justify-between gap-2 mb-1.5">
+                            <div class="flex items-center gap-2 flex-wrap min-w-0">
+                                <span class="font-medium text-xs text-text-main">${escapeHtml(authorName)}</span>
+                                <span class="text-[11px] text-text-subtle">${date}${editedText}</span>
+                            </div>
+                            ${actionsHtml}
+                        </div>
+                        <div id="comment-view-${c.id}">
+                            <p class="text-xs text-text-main whitespace-pre-wrap break-words">${replyToBadgeHtml}${escapeHtml(c.content)}</p>
+                            ${commentImagesHtml}
+                        </div>
+                        <div id="comment-edit-${c.id}" class="hidden mt-2">
+                            <textarea id="comment-edit-input-${c.id}" class="w-full bg-surface-container-low border border-border rounded-lg p-2 text-xs text-text-main focus:outline-none focus:border-primary" rows="2">${escapeHtml(c.content)}</textarea>
+
+                            <!-- Quản lý ảnh đính kèm hiện tại của comment (xóa ảnh trong chế độ sửa) -->
+                            <div id="comment-edit-existing-images-${c.id}" class="${c.images && c.images.length > 0 ? 'mt-2.5' : 'hidden'}">
+                                <label class="block text-[11px] font-medium text-text-subtle mb-1">Ảnh đính kèm hiện tại:</label>
+                                <div class="grid grid-cols-3 sm:grid-cols-4 gap-2" id="comment-edit-images-grid-${c.id}">
+                                    ${(c.images || []).map(img => `
+                                        <div class="relative group rounded-lg overflow-hidden border border-border bg-surface-container-high aspect-video" id="comment-img-${img.id}">
+                                            <img src="${img.url}" class="w-full h-full object-cover cursor-pointer" onclick="openLightbox('${img.url}', '${escapeHtml(img.fileName)}')" alt="${escapeHtml(img.fileName)}" />
+                                            <button type="button" onclick="deleteCommentImage(${c.id}, ${img.id})" class="absolute top-1 right-1 p-1 bg-black/75 hover:bg-danger text-white rounded transition-colors cursor-pointer shadow-sm" title="Xóa ảnh này">
+                                                <span class="material-symbols-outlined text-[13px]">delete</span>
+                                            </button>
+                                            <div class="absolute bottom-0 inset-x-0 bg-black/60 text-white text-[10px] px-1 truncate pointer-events-none">${escapeHtml(img.fileName)}</div>
+                                        </div>
+                                    `).join('')}
+                                </div>
+                            </div>
+
+                            <!-- Đính kèm thêm ảnh mới cho comment khi sửa -->
+                            <div class="flex items-center justify-between mt-3 pt-2 border-t border-border">
+                                <div>
+                                    <input type="file" id="comment-edit-files-${c.id}" multiple accept="image/jpeg,image/png,image/webp,image/gif" class="hidden" onchange="onCommentEditFilesSelected(${c.id}, this)">
+                                    <button type="button" onclick="document.getElementById('comment-edit-files-${c.id}').click()" class="text-xs px-2 py-1 text-text-subtle hover:text-primary hover:bg-surface-container rounded-lg font-medium transition-all cursor-pointer inline-flex items-center gap-1 active:scale-95">
+                                        <span class="material-symbols-outlined text-[15px]">attach_file</span>
+                                        <span id="comment-edit-files-text-${c.id}">Thêm ảnh</span>
+                                    </button>
+                                </div>
+                                <div class="flex gap-2">
+                                    <button type="button" onclick="cancelEditComment(${c.id})" class="px-2.5 py-1 text-xs text-text-subtle hover:text-text-main rounded hover:bg-surface-container-high transition-colors cursor-pointer">Hủy</button>
+                                    <button type="button" onclick="saveEditComment(${c.id})" id="btn-save-comment-${c.id}" class="px-3 py-1 bg-primary hover:bg-surface-tint text-white rounded text-xs font-semibold shadow-sm transition-colors cursor-pointer">Lưu</button>
+                                </div>
+                            </div>
+                            <div id="comment-edit-files-preview-${c.id}" class="flex flex-wrap gap-2 mt-2"></div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderReplyComposer(rootId) {
+            if (isGuestMode) return '';
+            return `
+                <div id="reply-box-${rootId}" class="hidden mt-2.5 bg-surface-container-lowest border border-primary/40 rounded-lg p-3 shadow-xs">
+                    <div class="flex items-center justify-between mb-2">
+                        <span class="text-[11px] text-text-subtle flex items-center gap-1">
+                            <span class="material-symbols-outlined text-[14px] text-primary">reply</span>
+                            Đang trả lời <strong id="reply-target-name-${rootId}" class="text-primary font-semibold"></strong>
+                        </span>
+                        <button type="button" onclick="cancelReply(${rootId})" class="text-text-subtle hover:text-text-main p-0.5 rounded hover:bg-surface-container-high cursor-pointer" title="Đóng">
+                            <span class="material-symbols-outlined text-[15px]">close</span>
+                        </button>
+                    </div>
+                    <textarea id="reply-input-${rootId}" rows="2" placeholder="Viết phản hồi của bạn..." class="w-full bg-surface-container-low border border-border rounded-lg p-2 text-xs text-text-main focus:outline-none focus:border-primary resize-y"></textarea>
+                    <div id="reply-error-${rootId}" class="hidden text-[11px] text-danger mt-1 font-medium"></div>
+                    <div class="flex items-center justify-between mt-2">
+                        <div>
+                            <input type="file" id="reply-files-${rootId}" multiple accept="image/jpeg,image/png,image/webp,image/gif" class="hidden" onchange="onReplyFilesSelected(${rootId}, this)">
+                            <button type="button" onclick="document.getElementById('reply-files-${rootId}').click()" class="text-xs px-2 py-1 text-text-subtle hover:text-primary hover:bg-surface-container rounded-lg font-medium transition-all cursor-pointer inline-flex items-center gap-1">
+                                <span class="material-symbols-outlined text-[15px]">attach_file</span>
+                                <span id="reply-files-text-${rootId}">Đính kèm ảnh</span>
+                            </button>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <button type="button" onclick="cancelReply(${rootId})" class="px-2.5 py-1 text-xs text-text-subtle hover:text-text-main rounded hover:bg-surface-container-high transition-colors cursor-pointer">Hủy</button>
+                            <button type="button" onclick="submitReply(${rootId})" id="btn-submit-reply-${rootId}" class="px-3 py-1 bg-primary hover:bg-surface-tint text-white rounded text-xs font-semibold shadow-xs transition-colors cursor-pointer">Gửi phản hồi</button>
+                        </div>
+                    </div>
+                    <div id="reply-files-preview-${rootId}" class="flex flex-wrap gap-2 mt-2"></div>
+                </div>
+            `;
+        }
+
+        function expandCommentThread(rootId) {
+            expandedCommentThreads.add(rootId);
+            loadComments();
+        }
+
+        function openReplyBox(rootId, targetCommentId, targetAuthorName) {
+            if (isGuestMode) return;
+            replyState[rootId] = {
+                targetCommentId: targetCommentId,
+                targetAuthorName: targetAuthorName,
+                files: []
+            };
+            const threadContainer = document.getElementById(`comment-thread-${rootId}`);
+            if (threadContainer) threadContainer.classList.remove('hidden');
+
+            const box = document.getElementById(`reply-box-${rootId}`);
+            const targetNameEl = document.getElementById(`reply-target-name-${rootId}`);
+            const errEl = document.getElementById(`reply-error-${rootId}`);
+            if (targetNameEl) targetNameEl.textContent = `@${targetAuthorName}`;
+            if (errEl) errEl.classList.add('hidden');
+            renderReplyFilesPreview(rootId);
+
+            if (box) {
+                box.classList.remove('hidden');
+                const input = document.getElementById(`reply-input-${rootId}`);
+                if (input) {
+                    input.focus();
+                    input.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+            }
+        }
+
+        function cancelReply(rootId) {
+            delete replyState[rootId];
+            const box = document.getElementById(`reply-box-${rootId}`);
+            const input = document.getElementById(`reply-input-${rootId}`);
+            const errEl = document.getElementById(`reply-error-${rootId}`);
+            if (box) box.classList.add('hidden');
+            if (input) input.value = '';
+            if (errEl) errEl.classList.add('hidden');
+            renderReplyFilesPreview(rootId);
+
+            const repliesList = document.getElementById(`comment-replies-list-${rootId}`);
+            const threadContainer = document.getElementById(`comment-thread-${rootId}`);
+            if (threadContainer && repliesList && repliesList.children.length === 0) {
+                threadContainer.classList.add('hidden');
+            }
+        }
+
+        function onReplyFilesSelected(rootId, input) {
+            const files = Array.from(input.files || []);
+            if (!replyState[rootId]) {
+                replyState[rootId] = { targetCommentId: rootId, targetAuthorName: '', files: [] };
+            }
+            if (replyState[rootId].files.length + files.length > 5) {
+                alert('Tối đa 5 ảnh cho mỗi bình luận');
+                input.value = '';
+                return;
+            }
+            replyState[rootId].files = replyState[rootId].files.concat(files);
+            renderReplyFilesPreview(rootId);
+            input.value = '';
+        }
+
+        function renderReplyFilesPreview(rootId) {
+            const container = document.getElementById(`reply-files-preview-${rootId}`);
+            const text = document.getElementById(`reply-files-text-${rootId}`);
+            const files = (replyState[rootId] && replyState[rootId].files) || [];
+            if (!container) return;
+
+            if (files.length === 0) {
+                container.innerHTML = '';
+                if (text) text.textContent = 'Đính kèm ảnh';
+                return;
+            }
+            if (text) text.textContent = `${files.length} ảnh`;
+            container.innerHTML = files.map((file, idx) => `
+                <div class="relative group rounded-md overflow-hidden border border-border bg-surface-container-high w-14 h-14 flex items-center justify-center">
+                    <img src="${URL.createObjectURL(file)}" class="w-full h-full object-cover" />
+                    <button type="button" onclick="removeReplyFile(${rootId}, ${idx})" class="absolute top-0.5 right-0.5 w-4 h-4 bg-black/75 hover:bg-danger text-white rounded-full flex items-center justify-center text-[10px] cursor-pointer" title="Gỡ">×</button>
+                </div>
+            `).join('');
+        }
+
+        function removeReplyFile(rootId, idx) {
+            if (replyState[rootId] && replyState[rootId].files) {
+                replyState[rootId].files.splice(idx, 1);
+                renderReplyFilesPreview(rootId);
+            }
+        }
+
+        async function submitReply(rootId) {
+            const input = document.getElementById(`reply-input-${rootId}`);
+            const errEl = document.getElementById(`reply-error-${rootId}`);
+            const btn = document.getElementById(`btn-submit-reply-${rootId}`);
+            const content = input ? input.value.trim() : '';
+
+            if (!content) {
+                if (errEl) {
+                    errEl.textContent = 'Vui lòng nhập nội dung phản hồi.';
+                    errEl.classList.remove('hidden');
+                }
+                if (input) input.focus();
+                return;
+            }
+
+            if (errEl) errEl.classList.add('hidden');
+            const state = replyState[rootId] || { targetCommentId: rootId, files: [] };
+
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = 'Đang gửi...';
+            }
+
+            try {
+                const newReply = await fetchApi(`/issues/${issueId}/comments`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        content: content,
+                        parentId: state.targetCommentId
+                    })
+                });
+
+                if (state.files && state.files.length > 0 && newReply && newReply.id) {
+                    const formData = new FormData();
+                    state.files.forEach(file => formData.append('files', file));
+                    await fetchApi(`/images/comments/${newReply.id}`, {
+                        method: 'POST',
+                        body: formData
+                    });
+                }
+
+                delete replyState[rootId];
+                expandedCommentThreads.add(rootId);
+                await loadComments();
+            } catch (e) {
+                if (errEl) {
+                    errEl.textContent = e.message || 'Không thể gửi phản hồi';
+                    errEl.classList.remove('hidden');
+                }
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = 'Gửi phản hồi';
+                }
+            }
+        }
+
         async function loadComments() {
             try {
                 const data = await fetchApi(`/issues/${issueId}/comments`);
@@ -1066,103 +1367,37 @@
                     list.innerHTML = '<div class="text-xs text-text-subtle py-2">Chưa có bình luận nào.</div>';
                     return;
                 }
-                
+
                 comments.forEach(c => {
-                    const author = c.author || {};
-                    const authorName = author.fullName || author.email || 'User';
-                    const avatar = (authorName.charAt(0) || 'U').toUpperCase();
-                    const date = new Date(c.createdAt).toLocaleString();
-                    const isEdited = c.updatedAt && (new Date(c.updatedAt).getTime() - new Date(c.createdAt).getTime() > 1000);
-                    const editedText = isEdited ? ` <span class="text-[11px] text-text-subtle/80 italic font-normal" title="${new Date(c.updatedAt).toLocaleString()}">(Đã chỉnh sửa ${new Date(c.updatedAt).toLocaleString()})</span>` : '';
+                    const replies = Array.isArray(c.replies) ? c.replies : [];
+                    const isExpanded = expandedCommentThreads.has(c.id);
+                    const collapseLimit = 3;
+                    const shouldCollapse = !isExpanded && replies.length > collapseLimit;
+                    const visibleReplies = shouldCollapse ? replies.slice(-2) : replies;
+                    const hiddenCount = replies.length - visibleReplies.length;
 
-                    const isAuthor = (currentUserId && author.id && currentUserId === author.id) || 
-                                     (currentUser.email && author.email && currentUser.email === author.email);
-                    const canDelete = isAuthor || isUserPmOrAdmin;
-                    const canEdit = isAuthor;
-
-                    let actionsHtml = '';
-                    if (canEdit || canDelete) {
-                        actionsHtml = `
-                            <div class="flex items-center gap-1 opacity-80 group-hover:opacity-100 transition-opacity">
-                                ${canEdit ? `
-                                    <button onclick="startEditComment(${c.id})" class="p-1 text-text-subtle hover:text-primary rounded hover:bg-surface-container-high transition-colors cursor-pointer" title="Sửa bình luận">
-                                        <span class="material-symbols-outlined text-[16px]">edit</span>
-                                    </button>
-                                ` : ''}
-                                ${canDelete ? `
-                                    <button onclick="deleteComment(${c.id})" class="p-1 text-text-subtle hover:text-danger rounded hover:bg-danger/10 transition-colors cursor-pointer" title="Xóa bình luận">
-                                        <span class="material-symbols-outlined text-[16px]">delete</span>
-                                    </button>
-                                ` : ''}
-                            </div>
-                        `;
-                    }
-
-                    const authorAvatarHtml = author.avatarUrl
-                        ? `<img src="${author.avatarUrl}" class="w-8 h-8 rounded-full object-cover flex-shrink-0" alt="${escapeHtml(authorName)}" />`
-                        : `<div class="w-8 h-8 rounded-full bg-surface-container-high flex-shrink-0 flex items-center justify-center text-text-subtle font-bold text-xs">${avatar}</div>`;
-
-                    // Ảnh ở chế độ xem bình luận là thuần túy CHỈ ĐỌC (phóng to khi click)
-                    const commentImagesHtml = (c.images && c.images.length > 0)
-                        ? `<div class="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-3">
-                             ${c.images.map(img => `
-                                <div class="relative group/img rounded-lg overflow-hidden border border-border bg-surface-container-low aspect-video">
-                                    <img src="${img.url}" class="w-full h-full object-cover cursor-pointer hover:scale-105 transition-transform" onclick="openLightbox('${img.url}', '${escapeHtml(img.fileName)}')" alt="${escapeHtml(img.fileName)}" />
-                                </div>
-                             `).join('')}
-                           </div>`
+                    const expandBtnHtml = shouldCollapse
+                        ? `<button type="button" onclick="expandCommentThread(${c.id})" class="text-[11px] font-medium text-primary hover:underline cursor-pointer inline-flex items-center gap-1 py-0.5">
+                               <span class="material-symbols-outlined text-[14px]">subdirectory_arrow_right</span>
+                               Xem thêm ${hiddenCount} phản hồi trước đó
+                           </button>`
                         : '';
 
+                    const repliesHtml = visibleReplies
+                        .map(r => renderCommentCard(r, currentUser, currentUserId, true, c.id))
+                        .join('');
+
+                    const hasReplies = replies.length > 0;
+
                     list.innerHTML += `
-                        <div class="flex gap-3 group" id="comment-item-${c.id}">
-                            ${authorAvatarHtml}
-                            <div class="flex-1 bg-surface-container-lowest p-3.5 rounded-lg border border-border">
-                                <div class="flex items-center justify-between mb-1.5">
-                                    <div class="flex items-center gap-2">
-                                        <span class="font-medium text-xs text-text-main">${authorName}</span>
-                                        <span class="text-[11px] text-text-subtle">${date}${editedText}</span>
-                                    </div>
-                                    ${actionsHtml}
+                        <div class="flex flex-col" id="comment-wrapper-${c.id}">
+                            ${renderCommentCard(c, currentUser, currentUserId, false, c.id)}
+                            <div id="comment-thread-${c.id}" class="${hasReplies ? '' : 'hidden'} ml-10 pl-3.5 border-l-2 border-border/70 mt-2.5 space-y-2.5">
+                                ${expandBtnHtml}
+                                <div id="comment-replies-list-${c.id}" class="space-y-2.5">
+                                    ${repliesHtml}
                                 </div>
-                                <div id="comment-view-${c.id}">
-                                    <p class="text-xs text-text-main whitespace-pre-wrap">${escapeHtml(c.content)}</p>
-                                    ${commentImagesHtml}
-                                </div>
-                                <div id="comment-edit-${c.id}" class="hidden mt-2">
-                                    <textarea id="comment-edit-input-${c.id}" class="w-full bg-surface-container-low border border-border rounded-lg p-2 text-xs text-text-main focus:outline-none focus:border-primary" rows="2">${escapeHtml(c.content)}</textarea>
-
-                                    <!-- Quản lý ảnh đính kèm hiện tại của comment (xóa ảnh trong chế độ sửa) -->
-                                    <div id="comment-edit-existing-images-${c.id}" class="${c.images && c.images.length > 0 ? 'mt-2.5' : 'hidden'}">
-                                        <label class="block text-[11px] font-medium text-text-subtle mb-1">Ảnh đính kèm hiện tại:</label>
-                                        <div class="grid grid-cols-3 sm:grid-cols-4 gap-2" id="comment-edit-images-grid-${c.id}">
-                                            ${(c.images || []).map(img => `
-                                                <div class="relative group rounded-lg overflow-hidden border border-border bg-surface-container-high aspect-video" id="comment-img-${img.id}">
-                                                    <img src="${img.url}" class="w-full h-full object-cover cursor-pointer" onclick="openLightbox('${img.url}', '${escapeHtml(img.fileName)}')" alt="${escapeHtml(img.fileName)}" />
-                                                    <button type="button" onclick="deleteCommentImage(${c.id}, ${img.id})" class="absolute top-1 right-1 p-1 bg-black/75 hover:bg-danger text-white rounded transition-colors cursor-pointer shadow-sm" title="Xóa ảnh này">
-                                                        <span class="material-symbols-outlined text-[13px]">delete</span>
-                                                    </button>
-                                                    <div class="absolute bottom-0 inset-x-0 bg-black/60 text-white text-[10px] px-1 truncate pointer-events-none">${escapeHtml(img.fileName)}</div>
-                                                </div>
-                                            `).join('')}
-                                        </div>
-                                    </div>
-
-                                    <!-- Đính kèm thêm ảnh mới cho comment khi sửa -->
-                                    <div class="flex items-center justify-between mt-3 pt-2 border-t border-border">
-                                        <div>
-                                            <input type="file" id="comment-edit-files-${c.id}" multiple accept="image/jpeg,image/png,image/webp,image/gif" class="hidden" onchange="onCommentEditFilesSelected(${c.id}, this)">
-                                            <button type="button" onclick="document.getElementById('comment-edit-files-${c.id}').click()" class="text-xs px-2 py-1 text-text-subtle hover:text-primary hover:bg-surface-container rounded-lg font-medium transition-all cursor-pointer inline-flex items-center gap-1 active:scale-95">
-                                                <span class="material-symbols-outlined text-[15px]">attach_file</span>
-                                                <span id="comment-edit-files-text-${c.id}">Thêm ảnh</span>
-                                            </button>
-                                        </div>
-                                        <div class="flex gap-2">
-                                            <button type="button" onclick="cancelEditComment(${c.id})" class="px-2.5 py-1 text-xs text-text-subtle hover:text-text-main rounded hover:bg-surface-container-high transition-colors cursor-pointer">Hủy</button>
-                                            <button type="button" onclick="saveEditComment(${c.id})" id="btn-save-comment-${c.id}" class="px-3 py-1 bg-primary hover:bg-surface-tint text-white rounded text-xs font-semibold shadow-sm transition-colors cursor-pointer">Lưu</button>
-                                        </div>
-                                    </div>
-                                    <div id="comment-edit-files-preview-${c.id}" class="flex flex-wrap gap-2 mt-2"></div>
-                                </div>
+                                ${renderReplyComposer(c.id)}
                             </div>
                         </div>
                     `;
@@ -1312,8 +1547,11 @@
             }
         }
 
-        async function deleteComment(commentId) {
-            if (!confirm('Bạn có chắc chắn muốn xóa bình luận này?')) return;
+        async function deleteComment(commentId, replyCount = 0) {
+            const confirmMsg = replyCount > 0
+                ? `Bình luận này có ${replyCount} phản hồi. Xóa bình luận gốc sẽ xóa luôn các phản hồi bên dưới. Bạn có chắc chắn muốn xóa?`
+                : 'Bạn có chắc chắn muốn xóa bình luận này?';
+            if (!confirm(confirmMsg)) return;
 
             try {
                 await fetchApi(`/issues/${issueId}/comments/${commentId}`, {

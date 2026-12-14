@@ -19,6 +19,13 @@ public final class CommentDTO {
     public static class CreateRequest {
         @NotBlank(message = "Nội dung bình luận không được để trống")
         private String content;
+
+        /** ID bình luận được trả lời (nullable — hệ thống tự ép tối đa 2 cấp). */
+        private Long parentId;
+
+        public CreateRequest(String content) {
+            this.content = content;
+        }
     }
 
     @Data
@@ -35,10 +42,13 @@ public final class CommentDTO {
     @AllArgsConstructor
     public static class Response {
         private Long id;
+        private Long parentId;
         private String content;
         private LocalDateTime createdAt;
         private LocalDateTime updatedAt;
         private UserDTO.SummaryResponse author;
+        private UserDTO.SummaryResponse replyToUser;
         private List<ImageDTO.Response> images;
+        private List<Response> replies;
     }
 }

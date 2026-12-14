@@ -9,5 +9,7 @@ import org.mapstruct.Mapping;
 public interface CommentMapper {
 
     @Mapping(target = "images", ignore = true)
+    @Mapping(target = "replies", ignore = true)
+    @Mapping(target = "parentId", source = "parent.id")
     CommentDTO.Response toCommentResponse(Comment comment);
 }
