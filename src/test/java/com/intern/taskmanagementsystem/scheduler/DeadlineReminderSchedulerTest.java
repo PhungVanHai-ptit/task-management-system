@@ -137,5 +137,39 @@ class DeadlineReminderSchedulerTest {
         verify(notificationRepository, never()).save(any());
         verify(notificationProducer, never()).sendNotification(any());
     }
+
+    @Test
+    @DisplayName("Bỏ qua issue đã được gửi thông báo nhắc hạn trước đó trong khoảng deadlineReminderHours")
+    void testSendDeadlineReminders_skipAlreadyNotified() {
+        Project project = Project.builder().key("PRJ").name("Project 1").build();
+        project.setId(10L);
+
+        User assignee = User.builder()
+                .email("dev@example.com")
+                .fullName("Dev User")
+                .muteTaskEmails(false)
+                .build();
+        assignee.setId(1L);
+
+        Issue issue = Issue.builder()
+                .issueKey("PRJ-4")
+                .title("Already Notified Task")
+                .project(project)
+                .assignee(assignee)
+                .dueDate(LocalDateTime.now().plusHours(10))
+                .build();
+        issue.setId(103L);
+
+        when(issueRepository.findUpcomingDeadlineIssues(any(LocalDateTime.class), any(LocalDateTime.class)))
+                .thenReturn(List.of(issue));
+        when(notificationRepository.existsByIssueIdAndUserIdAndTypeAndCreatedAtAfter(
+                eq(103L), eq(1L), eq(NotificationType.DEADLINE_REMINDER), any(LocalDateTime.class)))
+                .thenReturn(true);
+
+        scheduler.sendDeadlineReminders();
+
+        verify(notificationRepository, never()).save(any());
+        verify(notificationProducer, never()).sendNotification(any());
+    }
 }
 

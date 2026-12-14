@@ -60,6 +60,14 @@ public class DeadlineReminderScheduler {
                 continue;
             }
 
+            LocalDateTime duplicateCheckSince = now.minusHours(deadlineReminderHours);
+            if (notificationRepository.existsByIssueIdAndUserIdAndTypeAndCreatedAtAfter(
+                    issue.getId(), assignee.getId(), NotificationType.DEADLINE_REMINDER, duplicateCheckSince)) {
+                log.debug("Deadline reminder skipped for issue [{}] → {} (already notified recently)",
+                        issue.getIssueKey(), assignee.getEmail());
+                continue;
+            }
+
             // Tạo notification log
             Notification notification = Notification.builder()
                     .user(assignee)

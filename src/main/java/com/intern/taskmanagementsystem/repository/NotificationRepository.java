@@ -3,6 +3,7 @@ package com.intern.taskmanagementsystem.repository;
 import com.intern.taskmanagementsystem.entity.Notification;
 import com.intern.taskmanagementsystem.enums.NotificationChannel;
 import com.intern.taskmanagementsystem.enums.NotificationStatus;
+import com.intern.taskmanagementsystem.enums.NotificationType;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -18,6 +19,13 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
     List<Notification> findByUserIdOrderByIdDesc(Long userId);
 
     List<Notification> findByIssueId(Long issueId);
+
+    boolean existsByIssueIdAndUserIdAndTypeAndCreatedAtAfter(
+            Long issueId,
+            Long userId,
+            NotificationType type,
+            LocalDateTime since
+    );
 
     /**
      * Tìm danh sách các thông báo FAILED cần được Job quét và gửi bù:
