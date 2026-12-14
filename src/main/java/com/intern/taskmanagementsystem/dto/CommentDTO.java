@@ -40,6 +40,18 @@ public final class CommentDTO {
     @Builder
     @NoArgsConstructor
     @AllArgsConstructor
+    public static class ReplyToPreview {
+        private Long id;
+        private String authorName;
+        private String contentPreview;
+        private boolean hasImages;
+        private boolean deleted;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
     public static class Response {
         private Long id;
         private Long parentId;
@@ -48,6 +60,7 @@ public final class CommentDTO {
         private LocalDateTime updatedAt;
         private UserDTO.SummaryResponse author;
         private UserDTO.SummaryResponse replyToUser;
+        private ReplyToPreview replyTo;
         private List<ImageDTO.Response> images;
         private List<Response> replies;
     }

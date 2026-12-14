@@ -37,6 +37,11 @@ public class Comment extends BaseEntity {
     @OnDelete(action = OnDeleteAction.SET_NULL)
     private User replyToUser;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "reply_to_comment_id")
+    @OnDelete(action = OnDeleteAction.SET_NULL)
+    private Comment replyToComment;
+
     @Column(name = "content", columnDefinition = "TEXT", nullable = false)
     private String content;
 }

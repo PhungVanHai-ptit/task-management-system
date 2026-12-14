@@ -105,8 +105,13 @@ class CommentServiceTest {
         verify(commentRepository).save(captor.capture());
         assertThat(captor.getValue().getParent().getId()).isEqualTo(101L);
         assertThat(captor.getValue().getReplyToUser().getId()).isEqualTo(10L);
+        assertThat(captor.getValue().getReplyToComment().getId()).isEqualTo(101L);
         assertThat(res.getParentId()).isEqualTo(101L);
         assertThat(res.getReplyToUser().getId()).isEqualTo(10L);
+        assertThat(res.getReplyTo()).isNotNull();
+        assertThat(res.getReplyTo().getId()).isEqualTo(101L);
+        assertThat(res.getReplyTo().getContentPreview()).isEqualTo("Root comment");
+        assertThat(res.getReplyTo().isDeleted()).isFalse();
     }
 
     @Test
@@ -137,10 +142,15 @@ class CommentServiceTest {
         verify(commentRepository).save(captor.capture());
         // Ép phẳng về comment gốc (101L) thay vì tạo cấp 3 (102L)
         assertThat(captor.getValue().getParent().getId()).isEqualTo(101L);
-        // Nhưng vẫn ghi nhận đang trả lời trực tiếp userB (20L)
+        // Nhưng vẫn ghi nhận đang trả lời trực tiếp userB (20L) và comment 102L
         assertThat(captor.getValue().getReplyToUser().getId()).isEqualTo(20L);
+        assertThat(captor.getValue().getReplyToComment().getId()).isEqualTo(102L);
         assertThat(res.getParentId()).isEqualTo(101L);
         assertThat(res.getReplyToUser().getId()).isEqualTo(20L);
+        assertThat(res.getReplyTo()).isNotNull();
+        assertThat(res.getReplyTo().getId()).isEqualTo(102L);
+        assertThat(res.getReplyTo().getAuthorName()).isEqualTo("Trần B");
+        assertThat(res.getReplyTo().getContentPreview()).isEqualTo("Reply 1");
     }
 
     @Test
@@ -167,11 +177,11 @@ class CommentServiceTest {
     void listComments_groupsRepliesUnderRootComments() {
         Comment root1 = Comment.builder().issue(issue).author(userA).content("Root 1").build();
         root1.setId(1L);
-        Comment reply1 = Comment.builder().issue(issue).author(userB).parent(root1).replyToUser(userA).content("Reply 1").build();
+        Comment reply1 = Comment.builder().issue(issue).author(userB).parent(root1).replyToUser(userA).replyToComment(root1).content("Reply 1").build();
         reply1.setId(2L);
         Comment root2 = Comment.builder().issue(issue).author(userC).content("Root 2").build();
         root2.setId(3L);
-        Comment reply2 = Comment.builder().issue(issue).author(userA).parent(root1).replyToUser(userB).content("Reply 2").build();
+        Comment reply2 = Comment.builder().issue(issue).author(userA).parent(root1).replyToUser(userB).replyToComment(null).content("Reply 2 (target deleted)").build();
         reply2.setId(4L);
 
         when(issueRepository.findById(1L)).thenReturn(Optional.of(issue));
@@ -186,6 +196,10 @@ class CommentServiceTest {
         assertThat(result).hasSize(2);
         assertThat(result.get(0).getId()).isEqualTo(1L);
         assertThat(result.get(0).getReplies()).extracting(CommentDTO.Response::getId).containsExactly(2L, 4L);
+        assertThat(result.get(0).getReplies().get(0).getReplyTo().getId()).isEqualTo(1L);
+        assertThat(result.get(0).getReplies().get(0).getReplyTo().isDeleted()).isFalse();
+        assertThat(result.get(0).getReplies().get(1).getReplyTo().getId()).isNull();
+        assertThat(result.get(0).getReplies().get(1).getReplyTo().isDeleted()).isTrue();
         assertThat(result.get(1).getId()).isEqualTo(3L);
         assertThat(result.get(1).getReplies()).isEmpty();
     }
@@ -194,14 +208,16 @@ class CommentServiceTest {
     void deleteComment_deletesChildRepliesAndTheirImages() {
         Comment root = Comment.builder().issue(issue).author(userA).content("Root").build();
         root.setId(101L);
-        Comment child = Comment.builder().issue(issue).author(userB).parent(root).content("Child").build();
+        Comment child = Comment.builder().issue(issue).author(userB).parent(root).replyToComment(root).content("Child").build();
         child.setId(102L);
 
         when(commentRepository.findById(101L)).thenReturn(Optional.of(root));
+        when(commentRepository.findByReplyToCommentId(101L)).thenReturn(List.of(child));
         when(commentRepository.findByParentIdOrderByCreatedAtAsc(101L)).thenReturn(List.of(child));
 
         commentService.deleteComment(101L, 10L);
 
+        assertThat(child.getReplyToComment()).isNull();
         verify(imageStorageService).deleteAllByEntity(ImageEntityType.COMMENT, 102L);
         verify(commentRepository).deleteAll(List.of(child));
         verify(imageStorageService).deleteAllByEntity(ImageEntityType.COMMENT, 101L);
