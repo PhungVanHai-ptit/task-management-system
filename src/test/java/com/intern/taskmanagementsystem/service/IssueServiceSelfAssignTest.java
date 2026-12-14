@@ -296,4 +296,16 @@ class IssueServiceSelfAssignTest {
         );
         assertTrue(ex.getMessage().contains("Thành viên chỉ được tự gán việc cho chính mình"));
     }
+
+    @Test
+    @DisplayName("13. Ném ObjectOptimisticLockingFailureException khi assignIssue gửi version cũ")
+    void testAssignIssue_staleVersion_throwsOptimisticLockException() {
+        issue.setVersion(3L);
+        IssueDTO.AssignRequest req = new IssueDTO.AssignRequest(1L, 2L);
+
+        assertThrows(org.springframework.orm.ObjectOptimisticLockingFailureException.class, () ->
+                issueService.assignIssue(10L, 100L, req, 1L)
+        );
+        verify(issueRepository, never()).save(any(Issue.class));
+    }
 }

@@ -71,7 +71,8 @@ public class IssueService {
      */
     @Transactional
     public IssueDTO.Response createIssue(Long projectId, IssueDTO.CreateRequest request, Long reporterId) {
-        Project project = projectRepository.findById(projectId)
+        Project project = projectRepository.findByIdWithLock(projectId)
+                .or(() -> projectRepository.findById(projectId))
                 .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
 
         assertPmOrAdmin(projectId, reporterId);
@@ -175,7 +176,7 @@ public class IssueService {
      */
     @Transactional
     public IssueDTO.Response updateIssue(Long issueId, IssueDTO.UpdateRequest request, Long userId) {
-        Issue issue = findIssueOrThrow(issueId);
+        Issue issue = findIssueWithLockOrThrow(issueId);
         Long projectId = issue.getProject().getId();
         assertMember(projectId, userId);
 
@@ -294,8 +295,8 @@ public class IssueService {
             }
 
             validateStatusTransition(from, to);
-            issue.setStatus(to);
             recordStatusTransition(issue, from, to, userId);
+            issue.setStatus(to);
             log.info("Issue [{}] status changed via update: {} → {} by user [{}]", issue.getIssueKey(), from, to, userId);
         }
 
@@ -315,7 +316,9 @@ public class IssueService {
             log.info("Issue [{}] isPublic updated to [{}] via updateIssue by user [{}]", issue.getIssueKey(), issue.getIsPublic(), userId);
         }
 
-        return toIssueResponse(issueRepository.save(issue));
+        issue = issueRepository.save(issue);
+        issueRepository.flush();
+        return toIssueResponse(issue);
     }
 
     /**
@@ -340,7 +343,9 @@ public class IssueService {
 
         issue.setIsPublic(Boolean.TRUE.equals(isPublic));
         log.info("Issue [{}] visibility set to isPublic={} by user [{}]", issue.getIssueKey(), issue.getIsPublic(), userId);
-        return toIssueResponse(issueRepository.save(issue));
+        issue = issueRepository.save(issue);
+        issueRepository.flush();
+        return toIssueResponse(issue);
     }
 
     /**
@@ -349,7 +354,11 @@ public class IssueService {
      */
     @Transactional
     public IssueDTO.Response assignIssue(Long projectId, Long issueId, IssueDTO.AssignRequest request, Long requesterId) {
-        Issue issue = findIssueOrThrow(issueId);
+        Issue issue = findIssueWithLockOrThrow(issueId);
+
+        if (request.getVersion() != null && !request.getVersion().equals(issue.getVersion())) {
+            throw new org.springframework.orm.ObjectOptimisticLockingFailureException(Issue.class, issueId);
+        }
 
         // 1. Kiểm tra IDOR: issue phải thuộc về đúng projectId trong URL
         if (!issue.getProject().getId().equals(projectId)) {
@@ -383,6 +392,7 @@ public class IssueService {
         }
         changeAssignee(issue, targetUser, actor);
         issue = issueRepository.save(issue);
+        issueRepository.flush();
 
         log.info("Issue [{}] assigned to {} by requester id={}", issue.getIssueKey(), targetUser != null ? targetUser.getId() : "null", requesterId);
         return toIssueResponse(issue);
@@ -422,7 +432,10 @@ public class IssueService {
      */
     @Transactional
     public IssueDTO.Response changeStatus(Long issueId, IssueDTO.ChangeStatusRequest request, Long userId) {
-        Issue issue = findIssueOrThrow(issueId);
+        Issue issue = findIssueWithLockOrThrow(issueId);
+        if (request.getVersion() != null && !request.getVersion().equals(issue.getVersion())) {
+            throw new org.springframework.orm.ObjectOptimisticLockingFailureException(Issue.class, issueId);
+        }
         Long projectId = issue.getProject().getId();
         assertMember(projectId, userId);
 
@@ -459,9 +472,10 @@ public class IssueService {
         validateStatusTransition(from, to);
 
         // 3. Cập nhật và lưu vào DB
-        issue.setStatus(to);
         recordStatusTransition(issue, from, to, userId);
-        issueRepository.save(issue);
+        issue.setStatus(to);
+        issue = issueRepository.save(issue);
+        issueRepository.flush();
         log.info("Issue [{}] status changed: {} → {} by user [{}]", issue.getIssueKey(), from, to, userId);
 
         return toIssueResponse(issue);
@@ -480,7 +494,9 @@ public class IssueService {
                 .orElseThrow(() -> new ResourceNotFoundException("Label", request.getLabelId()));
 
         issue.getLabels().add(label);
-        return toIssueResponse(issueRepository.save(issue));
+        issue = issueRepository.save(issue);
+        issueRepository.flush();
+        return toIssueResponse(issue);
     }
 
     /**
@@ -492,7 +508,9 @@ public class IssueService {
         assertMember(issue.getProject().getId(), userId);
 
         issue.getLabels().removeIf(l -> l.getId().equals(labelId));
-        return toIssueResponse(issueRepository.save(issue));
+        issue = issueRepository.save(issue);
+        issueRepository.flush();
+        return toIssueResponse(issue);
     }
 
     /**
@@ -782,6 +800,12 @@ public class IssueService {
 
     private Issue findIssueOrThrow(Long issueId) {
         return issueRepository.findById(issueId)
+                .orElseThrow(() -> new ResourceNotFoundException("Issue", issueId));
+    }
+
+    private Issue findIssueWithLockOrThrow(Long issueId) {
+        return issueRepository.findByIdWithLock(issueId)
+                .or(() -> issueRepository.findById(issueId))
                 .orElseThrow(() -> new ResourceNotFoundException("Issue", issueId));
     }
 

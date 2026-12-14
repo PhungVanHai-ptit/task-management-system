@@ -1417,6 +1417,7 @@
                     card.className = "issue-card bg-surface-container-lowest p-md rounded-lg shadow-card-base hover:shadow-card-hover border border-border transition-all group";
                     card.draggable = true;
                     card.dataset.id = issue.id;
+                    card.dataset.version = issue.version ?? 0;
                     
                     const avatarStr = issue.assignee ? ((issue.assignee.fullName || issue.assignee.email || 'U').charAt(0)).toUpperCase() : 'U';
                     const assigneeName = issue.assignee ? (issue.assignee.fullName || issue.assignee.email) : 'Unassigned';
@@ -1553,7 +1554,10 @@
                         try {
                             await fetchApi(`/projects/${projectId}/issues/${issueId}/status`, {
                                 method: 'PATCH',
-                                body: JSON.stringify({ newStatus: newStatus })
+                                body: JSON.stringify({
+                                    newStatus: newStatus,
+                                    version: card.dataset.version !== undefined ? Number(card.dataset.version) : null
+                                })
                             });
                             await loadIssues();
                         } catch(err) {

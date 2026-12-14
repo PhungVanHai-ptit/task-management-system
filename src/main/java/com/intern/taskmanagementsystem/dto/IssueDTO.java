@@ -77,6 +77,12 @@ public final class IssueDTO {
     public static class ChangeStatusRequest {
         @NotNull(message = "New status is required")
         private IssueStatus newStatus;
+
+        private Long version;
+
+        public ChangeStatusRequest(IssueStatus newStatus) {
+            this.newStatus = newStatus;
+        }
     }
 
     @Data
@@ -84,6 +90,12 @@ public final class IssueDTO {
     @AllArgsConstructor
     public static class AssignRequest {
         private Long assigneeId; // null = unassign
+
+        private Long version;
+
+        public AssignRequest(Long assigneeId) {
+            this.assigneeId = assigneeId;
+        }
     }
 
     @Data

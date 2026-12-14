@@ -339,4 +339,16 @@ class IssueServiceStatusTransitionTest {
         assertEquals("TODO", result.get(0).getOldValue());
         assertEquals("IN_PROGRESS", result.get(0).getNewValue());
     }
+
+    @Test
+    @DisplayName("Ném ObjectOptimisticLockingFailureException khi changeStatus gửi version cũ")
+    void testChangeStatus_staleVersion_throwsOptimisticLockException() {
+        issue.setVersion(2L);
+        IssueDTO.ChangeStatusRequest request = new IssueDTO.ChangeStatusRequest(IssueStatus.IN_PROGRESS, 1L);
+
+        assertThrows(org.springframework.orm.ObjectOptimisticLockingFailureException.class, () ->
+                issueService.changeStatus(100L, request, 1L)
+        );
+        verify(issueRepository, never()).save(any(Issue.class));
+    }
 }

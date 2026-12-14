@@ -889,7 +889,10 @@
             try {
                 await fetchApi(`/projects/${projectId}/issues/${issueId}/assignee`, {
                     method: 'PATCH',
-                    body: JSON.stringify({ assigneeId: newAssigneeId ? parseInt(newAssigneeId) : null })
+                    body: JSON.stringify({
+                        assigneeId: newAssigneeId ? parseInt(newAssigneeId) : null,
+                        version: currentIssue ? currentIssue.version : null
+                    })
                 });
                 
                 // Reload details to update avatar and trigger notifications
@@ -1026,7 +1029,10 @@
             try {
                 await fetchApi(`/projects/${projectId}/issues/${issueId}/status`, {
                     method: 'PATCH',
-                    body: JSON.stringify({ newStatus: newStatus })
+                    body: JSON.stringify({
+                        newStatus: newStatus,
+                        version: currentIssue ? currentIssue.version : null
+                    })
                 });
                 await loadIssueDetails();
             } catch (err) {

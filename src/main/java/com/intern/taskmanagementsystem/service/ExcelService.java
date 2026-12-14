@@ -270,7 +270,8 @@ public class ExcelService {
             throw new IllegalArgumentException("Vui lòng tải lên file Excel (.xlsx)");
         }
 
-        Project project = projectRepository.findById(projectId)
+        Project project = projectRepository.findByIdWithLock(projectId)
+                .or(() -> projectRepository.findById(projectId))
                 .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
 
         User reporter = userRepository.findById(requesterId)
